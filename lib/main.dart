@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+// import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -12,8 +12,8 @@ void main() async {
   runApp(const FinanceApp());
 }
 
-const appLocale = Locale('ru');
-
+// const appLocale = Locale('ru');
+// 
 // ============================ Модели ============================
 
 /// Безопасное получение цвета из целого ARGB без deprecated-членов Color.
@@ -273,13 +273,13 @@ class FinanceApp extends StatelessWidget {
           colorSchemeSeed: const Color(0xFF2E7D32),
           useMaterial3: true,
         ),
-        locale: appLocale,
-        supportedLocales: const [appLocale],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
+        // locale: appLocale,
+        // supportedLocales: const [appLocale],
+        // localizationsDelegates: const [
+        // GlobalMaterialLocalizations.delegate,
+        // GlobalWidgetsLocalizations.delegate,
+        //  GlobalCupertinoLocalizations.delegate,
+        // ],
         home: const RootShell(),
       ),
     );
