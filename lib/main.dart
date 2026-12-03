@@ -50,7 +50,7 @@ class Category {
   factory Category.fromMap(Map<String, Object?> m) => Category(
         id: m['id'] as int,
         name: m['name'] as String,
-        icon: IconData(m['iconCode'] as int, fontFamily: 'MaterialIcons'),
+        icon: _iconByCode[m['iconCode'] as int] ?? Icons.help_outline,
         colorValue: m['colorValue'] as int,
         isIncome: (m['isIncome'] as int) == 1,
       );
@@ -95,6 +95,12 @@ const defaultCategories = <Category>[
   Category(id: 9, name: 'Подарки', icon: Icons.redeem, colorValue: 0xFFEC407A, isIncome: true),
   Category(id: 10, name: 'Прочий доход', icon: Icons.savings, colorValue: 0xFF26A69A, isIncome: true),
 ];
+
+/// Поиск иконки по сохранённому коду: без динамического
+/// конструирования IconData — анализатор требует константы.
+final Map<int, IconData> _iconByCode = {
+  for (final c in defaultCategories) c.icon.codePoint: c.icon,
+};
 
 // ==================== Форматирование денег =====================
 
@@ -577,11 +583,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              IconButton(onPressed: _shift(-1), icon: const Icon(Icons.chevron_left)),
+              IconButton(onPressed: () => _shift(-1), icon: const Icon(Icons.chevron_left)),
               Text(DateFormat('MMMM yyyy', 'ru').format(_month),
                   style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
               IconButton(
-                onPressed: _canGoForward ? _shift(1) : null,
+                onPressed: _canGoForward ? () => _shift(1) : null,
                 icon: const Icon(Icons.chevron_right),
               ),
             ],
