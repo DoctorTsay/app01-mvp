@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -11,6 +11,8 @@ void main() async {
   await initializeDateFormatting('ru');
   runApp(const FinanceApp());
 }
+
+const appLocale = Locale('ru');
 
 // ============================ Модели ============================
 
@@ -62,7 +64,7 @@ class Tx {
   final bool isIncome;
   final int amountMinor; // деньги храним в копейках (int), не во float
   final String note;
-  final DateTime date;
+  final DateTime date; // дата операции (opDate), с v0.2.0 выбирается пользователем
 
   const Tx({
     required this.id,
@@ -79,7 +81,8 @@ class Tx {
         isIncome: (m['isIncome'] as int) == 1,
         amountMinor: m['amount'] as int,
         note: (m['note'] as String?) ?? '',
-        date: DateTime.parse(m['createdAt'] as String),
+        date: DateTime.parse(
+            (m['opDate'] as String?) ?? m['createdAt'] as String),
       );
 }
 
@@ -114,6 +117,17 @@ String money(int minor, {bool showSign = false}) {
   return '$sign$rub,$kop руб.';
 }
 
+/// Заголовок дня для группировки истории: Сегодня / Вчера / d месяц год.
+String dayHeaderLabel(DateTime d) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final that = DateTime(d.year, d.month, d.day);
+  final diff = today.difference(that).inDays;
+  if (diff == 0) return 'Сегодня';
+  if (diff == 1) return 'Вчера';
+  return DateFormat('d MMMM y', 'ru').format(d);
+}
+
 // ========================= Модель данных =======================
 
 class FinanceModel extends ChangeNotifier {
@@ -128,24 +142,39 @@ class FinanceModel extends ChangeNotifier {
   Future<void> init() async {
     try {
       final dbPath = p.join(await getDatabasesPath(), 'finance_mvp.db');
-      _db = await openDatabase(dbPath, version: 1,
-          onCreate: (db, version) async {
-        await db.execute('''
-          CREATE TABLE categories(
-            id INTEGER PRIMARY KEY, name TEXT, iconCode INTEGER,
-            colorValue INTEGER, isIncome INTEGER)''');
-        await db.execute('''
-          CREATE TABLE transactions(
-            id INTEGER PRIMARY KEY AUTOINCREMENT, categoryId INTEGER,
-            isIncome INTEGER, amount INTEGER, note TEXT, createdAt TEXT)''');
-        await db.execute(
-            'CREATE INDEX idx_tx_created ON transactions(createdAt)');
-        await db.execute(
-            'CREATE TABLE budgets(categoryId INTEGER PRIMARY KEY, limitRub INTEGER)');
-        for (final c in defaultCategories) {
-          await db.insert('categories', c.toMap());
-        }
-      });
+      _db = await openDatabase(
+        dbPath,
+        version: 2,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE categories(
+              id INTEGER PRIMARY KEY, name TEXT, iconCode INTEGER,
+              colorValue INTEGER, isIncome INTEGER)''');
+          await db.execute('''
+            CREATE TABLE transactions(
+              id INTEGER PRIMARY KEY AUTOINCREMENT, categoryId INTEGER,
+              isIncome INTEGER, amount INTEGER, note TEXT,
+              createdAt TEXT, opDate TEXT)''');
+          await db.execute(
+              'CREATE INDEX idx_tx_opdate ON transactions(opDate)');
+          await db.execute(
+              'CREATE TABLE budgets(categoryId INTEGER PRIMARY KEY, limitRub INTEGER)');
+          for (final c in defaultCategories) {
+            await db.insert('categories', c.toMap());
+          }
+        },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          // v1 -> v2: добавляем столбец opDate. Старым записям
+          // присваиваем дату создания — данные пилота сохраняются.
+          if (oldVersion < 2) {
+            await db.execute(
+                'ALTER TABLE transactions ADD COLUMN opDate TEXT');
+            await db.execute('UPDATE transactions SET opDate = createdAt');
+            await db.execute(
+                'CREATE INDEX IF NOT EXISTS idx_tx_opdate ON transactions(opDate)');
+          }
+        },
+      );
       await _reload();
     } catch (e) {
       error = e.toString();
@@ -155,48 +184,26 @@ class FinanceModel extends ChangeNotifier {
 
   Future<void> _reload() async {
     final db = _db!;
-    categories = (await db.query('categories')).map(Category.fromMap).toList();
-    txs = (await db.query('transactions', orderBy: 'createdAt DESC'))
+    categories = (await db.query('categories'))
+        .map(Category.fromMap)
+        .toList()
+      ..sort((a, b) => a.id.compareTo(b.id));
+    // Сортируем по дате операции: записи «задним числом» встают на своё место.
+    txs = (await db.query('transactions', orderBy: 'opDate DESC, id DESC'))
         .map(Tx.fromMap)
         .toList();
     budgets.clear();
-    for (final r in await db.query('budgets')) {
-      budgets[r['categoryId'] as int] = r['limitRub'] as int;
+    for (final row in await db.query('budgets')) {
+      budgets[row['categoryId'] as int] = row['limitRub'] as int;
     }
     notifyListeners();
   }
 
-  List<Category> cats(bool income) =>
-      categories.where((c) => c.isIncome == income).toList();
-
-  Category catById(int id) => categories.firstWhere(
-        (c) => c.id == id,
-        orElse: () => Category(
-            id: id, name: 'Без категории', icon: Icons.help_outline, colorValue: 0xFF90A4AE, isIncome: false),
-      );
-
-  int get balance =>
-      txs.fold(0, (s, t) => s + (t.isIncome ? t.amountMinor : -t.amountMinor));
-
-  bool _sameMonth(DateTime a, DateTime b) => a.year == b.year && a.month == b.month;
-
-  int monthIncome([DateTime? month]) {
-    final m = month ?? DateTime.now();
-    return txs.where((t) => t.isIncome && _sameMonth(t.date, m)).fold(0, (s, t) => s + t.amountMinor);
-  }
-
-  int monthExpense([DateTime? month]) {
-    final m = month ?? DateTime.now();
-    return txs.where((t) => !t.isIncome && _sameMonth(t.date, m)).fold(0, (s, t) => s + t.amountMinor);
-  }
-
-  Map<Category, int> spentByCategory(bool income, [DateTime? month]) {
-    final m = month ?? DateTime.now();
-    final map = <int, int>{};
-    for (final t in txs.where((t) => t.isIncome == income && _sameMonth(t.date, m))) {
-      map[t.categoryId] = (map[t.categoryId] ?? 0) + t.amountMinor;
+  Category? categoryById(int id) {
+    for (final c in categories) {
+      if (c.id == id) return c;
     }
-    return {for (final e in map.entries) catById(e.key): e.value};
+    return null;
   }
 
   Future<void> addTx({
@@ -204,6 +211,7 @@ class FinanceModel extends ChangeNotifier {
     required bool isIncome,
     required int amountMinor,
     String note = '',
+    required DateTime date,
   }) async {
     await _db!.insert('transactions', {
       'categoryId': categoryId,
@@ -211,6 +219,7 @@ class FinanceModel extends ChangeNotifier {
       'amount': amountMinor,
       'note': note,
       'createdAt': DateTime.now().toIso8601String(),
+      'opDate': date.toIso8601String(),
     });
     await _reload();
   }
@@ -220,21 +229,35 @@ class FinanceModel extends ChangeNotifier {
     await _reload();
   }
 
-  Future<void> setBudget(int categoryId, int limitRub) async {
-    await _db!.insert('budgets', {'categoryId': categoryId, 'limitRub': limitRub},
-        conflictAlgorithm: ConflictAlgorithm.replace);
-    budgets[categoryId] = limitRub;
-    notifyListeners();
+  Future<void> setBudget(int categoryId, int? limitRub) async {
+    if (limitRub == null) {
+      await _db!.delete('budgets', where: 'categoryId = ?',
+          whereArgs: [categoryId]);
+    } else {
+      await _db!.insert('budgets',
+          {'categoryId': categoryId, 'limitRub': limitRub},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    await _reload();
   }
 
-  Future<void> removeBudget(int categoryId) async {
-    await _db!.delete('budgets', where: 'categoryId = ?', whereArgs: [categoryId]);
-    budgets.remove(categoryId);
-    notifyListeners();
+  int get balance =>
+      txs.fold(0, (s, t) => s + (t.isIncome ? t.amountMinor : -t.amountMinor));
+
+  List<Tx> monthTxs(DateTime month) => txs
+      .where((t) => t.date.year == month.year && t.date.month == month.month)
+      .toList();
+
+  Map<int, int> categoryTotals(List<Tx> list) {
+    final totals = <int, int>{};
+    for (final t in list) {
+      totals[t.categoryId] = (totals[t.categoryId] ?? 0) + t.amountMinor;
+    }
+    return totals;
   }
 }
 
-// ============================ Приложение ========================
+// ========================= Каркас приложения ===================
 
 class FinanceApp extends StatelessWidget {
   const FinanceApp({super.key});
@@ -247,76 +270,118 @@ class FinanceApp extends StatelessWidget {
         title: 'Финансы',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
+          colorSchemeSeed: const Color(0xFF2E7D32),
           useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2E7D32)),
         ),
-        home: const RootScreen(),
+        locale: appLocale,
+        supportedLocales: const [appLocale],
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        home: const RootShell(),
       ),
     );
   }
 }
 
-class RootScreen extends StatefulWidget {
-  const RootScreen({super.key});
+class RootShell extends StatefulWidget {
+  const RootShell({super.key});
 
   @override
-  State<RootScreen> createState() => _RootScreenState();
+  State<RootShell> createState() => _RootShellState();
 }
 
-class _RootScreenState extends State<RootScreen> {
-  int _tab = 0;
+class _RootShellState extends State<RootShell> {
+  int _index = 0;
 
   @override
   Widget build(BuildContext context) {
     final model = context.watch<FinanceModel>();
     if (model.error != null) {
-      return Scaffold(
+      return ErrorScreen(message: model.error!);
+    }
+    if (!model.ready) {
+      return const Scaffold(
+          body: Center(child: CircularProgressIndicator()));
+    }
+    return Scaffold(
+      body: IndexedStack(
+        index: _index,
+        children: const [
+          HomeScreen(),
+          HistoryScreen(),
+          BudgetsScreen(),
+          ReportsScreen(),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Главная'),
+          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'История'),
+          NavigationDestination(icon: Icon(Icons.savings_outlined), selectedIcon: Icon(Icons.savings), label: 'Бюджеты'),
+          NavigationDestination(icon: Icon(Icons.bar_chart_outlined), selectedIcon: Icon(Icons.bar_chart), label: 'Отчёты'),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () => Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const AddOperationScreen())),
+        child: const Icon(Icons.add),
+      ),
+    );
+  }
+}
+
+class ErrorScreen extends StatelessWidget {
+  final String message;
+  const ErrorScreen({super.key, required this.message});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Ошибка')),
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('Ошибка запуска: ${model.error}',
-                textAlign: TextAlign.center),
+            child: Text(
+              'Не удалось открыть базу данных:\n$message',
+              textAlign: TextAlign.center,
+            ),
           ),
         ),
       );
-    }
-    if (!model.ready) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
-    final pages = [const HomeScreen(), const ReportsScreen(), const BudgetsScreen()];
-    return Scaffold(
-      body: pages[_tab],
-      floatingActionButton: _tab == 0 ? const AddButton() : null,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab,
-        onDestinationSelected: (i) => setState(() => _tab = i),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'Операции'),
-          NavigationDestination(icon: Icon(Icons.donut_small_outlined), selectedIcon: Icon(Icons.donut_small), label: 'Отчёты'),
-          NavigationDestination(icon: Icon(Icons.savings_outlined), selectedIcon: Icon(Icons.savings), label: 'Бюджеты'),
-        ],
-      ),
-    );
-  }
 }
 
-class AddButton extends StatelessWidget {
-  const AddButton({super.key});
+// ============================ Главная ===========================
+
+class _MonthSummary extends StatelessWidget {
+  final String label;
+  final int amount;
+  final bool isIncome;
+
+  const _MonthSummary({
+    required this.label,
+    required this.amount,
+    required this.isIncome,
+  });
 
   @override
-  Widget build(BuildContext context) {
-    return FloatingActionButton.extended(
-      onPressed: () => Navigator.push(
-        context,
-        MaterialPageRoute(builder: (_) => const AddScreen()),
-      ),
-      icon: const Icon(Icons.add),
-      label: const Text('Операция'),
-    );
-  }
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(color: Colors.black54, fontSize: 12)),
+          Text(
+            money(isIncome ? amount : -amount, showSign: true),
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: isIncome ? const Color(0xFF2E7D32) : const Color(0xFFC62828),
+            ),
+          ),
+        ],
+      );
 }
-
-// ============================ Главный экран =====================
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -324,126 +389,73 @@ class HomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final model = context.watch<FinanceModel>();
-    return SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    final now = DateTime.now();
+    final month = model.monthTxs(DateTime(now.year, now.month));
+    final income =
+        month.where((t) => t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
+    final expense =
+        month.where((t) => !t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
+    final recent = model.txs.take(5).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Финансы')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: Container(
+          Card(
+            child: Padding(
               padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(20),
-              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Доступно', style: TextStyle(fontSize: 14)),
-                  Text(money(model.balance),
-                      style: const TextStyle(fontSize: 34, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
+                  const Text('Баланс', style: TextStyle(color: Colors.black54)),
+                  Text(
+                    money(model.balance),
+                    style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Icon(Icons.arrow_downward, size: 16, color: Colors.green.shade700),
-                      const SizedBox(width: 4),
-                      Text(money(model.monthIncome(), showSign: true),
-                          style: const TextStyle(fontWeight: FontWeight.w600)),
-                      const SizedBox(width: 16),
-                      Icon(Icons.arrow_upward, size: 16, color: Colors.red.shade700),
-                      const SizedBox(width: 4),
-                      Text(money(-model.monthExpense(), showSign: true),
-                          style: const TextStyle(fontWeight: FontWeight.w600)),
+                      _MonthSummary(label: 'Доходы за месяц', amount: income, isIncome: true),
+                      _MonthSummary(label: 'Расходы за месяц', amount: expense, isIncome: false),
                     ],
                   ),
                 ],
               ),
             ),
           ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: Text('Последние операции',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-          ),
-          Expanded(
-            child: model.txs.isEmpty
-                ? const Center(
-                    child: Text('Пока пусто.\nНажмите «Операция», чтобы добавить трату',
-                        textAlign: TextAlign.center, style: TextStyle(color: Colors.grey)))
-                : ListView.builder(
-                    itemCount: model.txs.length,
-                    itemBuilder: (context, i) {
-                      final t = model.txs[i];
-                      final cat = model.catById(t.categoryId);
-                      return Dismissible(
-                        key: ValueKey(t.id),
-                        direction: DismissDirection.endToStart,
-                        confirmDismiss: (_) async {
-                          return (await showDialog<bool>(
-                                context: context,
-                                builder: (ctx) => AlertDialog(
-                                  title: const Text('Удалить операцию?'),
-                                  content: Text('${cat.name}: ${money(t.isIncome ? t.amountMinor : -t.amountMinor, showSign: true)}'),
-                                  actions: [
-                                    TextButton(
-                                        onPressed: () => Navigator.pop(ctx, false),
-                                        child: const Text('Отмена')),
-                                    TextButton(
-                                        onPressed: () => Navigator.pop(ctx, true),
-                                        child: const Text('Удалить',
-                                            style: TextStyle(color: Colors.red))),
-                                  ],
-                                ),
-                              )) ??
-                              false;
-                        },
-                        onDismissed: (_) => model.deleteTx(t.id),
-                        background: Container(
-                          color: Colors.red,
-                          alignment: Alignment.centerRight,
-                          padding: const EdgeInsets.only(right: 20),
-                          child: const Icon(Icons.delete, color: Colors.white),
-                        ),
-                        child: ListTile(
-                          leading: CircleAvatar(
-                            backgroundColor: tinted(cat.colorValue, 0.2),
-                            child: Icon(cat.icon, color: cat.color),
-                          ),
-                          title: Text(cat.name + (t.note.isEmpty ? '' : ' - ${t.note}')),
-                          subtitle:
-                              Text(DateFormat('d MMMM, HH:mm', 'ru').format(t.date)),
-                          trailing: Text(
-                            money(t.isIncome ? t.amountMinor : -t.amountMinor, showSign: true),
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              color: t.isIncome ? Colors.green.shade700 : Colors.black87,
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-          ),
+          const SizedBox(height: 16),
+          Text('Последние операции', style: Theme.of(context).textTheme.titleMedium),
+          if (recent.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: Text('Пока пусто. Нажмите + чтобы добавить операцию')),
+            )
+          else
+            ...recent.map(
+                (t) => TxTile(tx: t, category: model.categoryById(t.categoryId))),
         ],
       ),
     );
   }
 }
 
-// ========================= Экран добавления =====================
+// ======================= Новая операция =========================
 
-class AddScreen extends StatefulWidget {
-  const AddScreen({super.key});
+class AddOperationScreen extends StatefulWidget {
+  const AddOperationScreen({super.key});
 
   @override
-  State<AddScreen> createState() => _AddScreenState();
+  State<AddOperationScreen> createState() => _AddOperationScreenState();
 }
 
-class _AddScreenState extends State<AddScreen> {
+class _AddOperationScreenState extends State<AddOperationScreen> {
   bool _isIncome = false;
   int? _categoryId;
   final _amountCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
+  DateTime _date = DateTime.now();
 
   @override
   void dispose() {
@@ -452,45 +464,69 @@ class _AddScreenState extends State<AddScreen> {
     super.dispose();
   }
 
+  // Выбор даты операции: сначала календарь (будущее запрещено),
+  // затем время. По умолчанию — «сейчас».
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final d = await showDatePicker(
+      context: context,
+      initialDate: _date.isAfter(now) ? now : _date,
+      firstDate: DateTime(2000),
+      lastDate: now,
+      locale: appLocale,
+    );
+    if (d == null || !mounted) return;
+    final t = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(_date),
+    );
+    if (t == null || !mounted) return;
+    setState(() => _date = DateTime(d.year, d.month, d.day, t.hour, t.minute));
+  }
+
   Future<void> _save() async {
-    FocusManager.instance.primaryFocus?.unfocus();
-    final model = context.read<FinanceModel>();
-    final value = int.tryParse(_amountCtrl.text.replaceAll(' ', '')) ?? 0;
-    if (value <= 0) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Введите сумму больше нуля')));
+    FocusScope.of(context).unfocus();
+    final text =
+        _amountCtrl.text.replaceAll(' ', '').replaceAll(',', '.');
+    final value = double.tryParse(text);
+    if (value == null || value <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Введите корректную сумму')));
       return;
     }
     if (_categoryId == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Выберите категорию')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Выберите категорию')));
       return;
     }
+    final model = context.read<FinanceModel>();
     await model.addTx(
       categoryId: _categoryId!,
       isIncome: _isIncome,
-      amountMinor: value * 100,
+      amountMinor: (value * 100).round(),
       note: _noteCtrl.text.trim(),
+      date: _date,
     );
-    if (context.mounted) Navigator.pop(context);
+    if (!mounted) return;
+    Navigator.of(context).pop();
   }
 
   @override
   Widget build(BuildContext context) {
     final model = context.watch<FinanceModel>();
-    final cats = model.cats(_isIncome);
+    final cats =
+        model.categories.where((c) => c.isIncome == _isIncome).toList();
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Новая операция'),
-        actions: [TextButton(onPressed: _save, child: const Text('Сохранить'))],
-      ),
+      appBar: AppBar(title: const Text('Новая операция')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           SegmentedButton<bool>(
             segments: const [
-              ButtonSegment(value: false, label: Text('Расход'), icon: Icon(Icons.arrow_upward)),
-              ButtonSegment(value: true, label: Text('Доход'), icon: Icon(Icons.arrow_downward)),
+              ButtonSegment(
+                  value: false, label: Text('Расход'), icon: Icon(Icons.arrow_upward)),
+              ButtonSegment(
+                  value: true, label: Text('Доход'), icon: Icon(Icons.arrow_downward)),
             ],
             selected: {_isIncome},
             onSelectionChanged: (s) => setState(() {
@@ -498,47 +534,58 @@ class _AddScreenState extends State<AddScreen> {
               _categoryId = null;
             }),
           ),
-          const SizedBox(height: 24),
-          TextField(
-            controller: _amountCtrl,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
-            textAlign: TextAlign.center,
-            decoration: const InputDecoration(
-              hintText: '0',
-              suffixText: 'Р',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 24),
-          const Text('Категория', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 16),
+          Text('Категория', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: cats
-                .map((c) => ChoiceChip(
-                      label: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(c.icon, size: 18, color: c.color),
-                          const SizedBox(width: 6),
-                          Text(c.name),
-                        ],
-                      ),
-                      selected: _categoryId == c.id,
-                      onSelected: (_) => setState(() => _categoryId = c.id),
-                    ))
-                .toList(),
+            children: [
+              for (final c in cats)
+                ChoiceChip(
+                  avatar: Icon(c.icon, size: 18, color: c.color),
+                  label: Text(c.name),
+                  selected: _categoryId == c.id,
+                  onSelected: (_) => setState(() => _categoryId = c.id),
+                ),
+            ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
           TextField(
-            controller: _noteCtrl,
+            controller: _amountCtrl,
+            keyboardType:
+                const TextInputType.numberWithOptions(decimal: true),
             decoration: const InputDecoration(
-              labelText: 'Комментарий (необязательно)',
+              labelText: 'Сумма',
+              suffixText: 'руб.',
               border: OutlineInputBorder(),
             ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _noteCtrl,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              labelText: 'Комментарий',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.event),
+              title: const Text('Дата операции'),
+              subtitle:
+                  Text(DateFormat('d MMMM y, HH:mm', 'ru').format(_date)),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _pickDate,
+            ),
+          ),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: _save,
+            icon: const Icon(Icons.check),
+            label: const Text('Сохранить'),
           ),
         ],
       ),
@@ -546,7 +593,291 @@ class _AddScreenState extends State<AddScreen> {
   }
 }
 
-// ============================ Экран отчётов =====================
+// ============================ История ===========================
+
+class HistoryScreen extends StatelessWidget {
+  const HistoryScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final model = context.watch<FinanceModel>();
+    final txs = model.txs;
+    if (txs.isEmpty) {
+      return const Scaffold(
+        appBar: AppBar(title: Text('История')),
+        body: Center(child: Text('Операций пока нет')),
+      );
+    }
+
+    // Плоский список строк: String — заголовок дня, Tx — операция.
+    // Группировка за один проход по уже отсортированному списку.
+    final rows = <Object>[];
+    String? lastKey;
+    for (final t in txs) {
+      final key = DateFormat('yyyy-MM-dd').format(t.date);
+      if (key != lastKey) {
+        rows.add(dayHeaderLabel(t.date));
+        lastKey = key;
+      }
+      rows.add(t);
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('История')),
+      body: ListView.builder(
+        padding: const EdgeInsets.only(bottom: 88),
+        itemCount: rows.length,
+        itemBuilder: (context, i) {
+          final row = rows[i];
+          if (row is String) {
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Text(
+                row,
+                style: Theme.of(context)
+                    .textTheme
+                    .titleSmall
+                    ?.copyWith(color: Theme.of(context).colorScheme.primary),
+              ),
+            );
+          }
+          final t = row as Tx;
+          return TxTile(
+              tx: t, category: model.categoryById(t.categoryId), dismissible: true);
+        },
+      ),
+    );
+  }
+}
+
+/// Строка операции. Категория, под ней «комментарий · время».
+class TxTile extends StatelessWidget {
+  final Tx tx;
+  final Category? category;
+  final bool dismissible;
+
+  const TxTile({
+    super.key,
+    required this.tx,
+    required this.category,
+    this.dismissible = false,
+  });
+
+  Future<bool?> _confirmDelete(BuildContext context) => showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Удалить операцию?'),
+          content: Text('${category?.name ?? 'Операция'} на ${money(tx.amountMinor)}'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить')),
+          ],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final c = category;
+    final time = DateFormat('HH:mm').format(tx.date);
+    final subtitle = tx.note.isEmpty ? time : '${tx.note} · $time';
+    final tile = ListTile(
+      leading: CircleAvatar(
+        backgroundColor: c == null ? Colors.grey : tinted(c.colorValue, 0.15),
+        child: Icon(c?.icon ?? Icons.help_outline, color: c?.color),
+      ),
+      title: Text(c?.name ?? 'Без категории'),
+      subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: Text(
+        money(tx.isIncome ? tx.amountMinor : -tx.amountMinor, showSign: true),
+        style: TextStyle(
+          fontWeight: FontWeight.w600,
+          color: tx.isIncome ? const Color(0xFF2E7D32) : const Color(0xFFC62828),
+        ),
+      ),
+    );
+    if (!dismissible) return tile;
+    return Dismissible(
+      key: ValueKey('tx-${tx.id}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        color: const Color(0xFFC62828),
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 24),
+        child: const Icon(Icons.delete, color: Colors.white),
+      ),
+      confirmDismiss: (_) => _confirmDelete(context),
+      onDismissed: (_) => context.read<FinanceModel>().deleteTx(tx.id),
+      child: tile,
+    );
+  }
+}
+
+// ============================ Бюджеты ===========================
+
+class BudgetsScreen extends StatelessWidget {
+  const BudgetsScreen({super.key});
+
+  Future<void> _editBudget(BuildContext context, Category c) async {
+    final model = context.read<FinanceModel>();
+    final current = model.budgets[c.id];
+    final ctrl = TextEditingController(text: current?.toString() ?? '');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Лимит: ${c.name}'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Лимит на месяц, руб.',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Сохранить')),
+        ],
+      ),
+    );
+    // Читаем значение ДО dispose контроллера.
+    final text = ctrl.text.trim().replaceAll(' ', '').replaceAll(',', '.');
+    ctrl.dispose();
+    if (ok != true || !context.mounted) return;
+    final limit = text.isEmpty ? null : int.tryParse(text);
+    if (text.isNotEmpty && limit == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Введите целое число рублей')));
+      return;
+    }
+    await model.setBudget(c.id, limit);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = context.watch<FinanceModel>();
+    final now = DateTime.now();
+    final month = model.monthTxs(DateTime(now.year, now.month));
+    final totals = model.categoryTotals(month.where((t) => !t.isIncome).toList());
+    final cats = model.categories.where((c) => !c.isIncome).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Бюджеты')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          for (final c in cats)
+            Builder(builder: (context) {
+              final limit = model.budgets[c.id];
+              final spent = totals[c.id] ?? 0;
+              final over = limit != null && spent > limit * 100;
+              return Card(
+                child: ListTile(
+                  onTap: () => _editBudget(context, c),
+                  leading: CircleAvatar(
+                    backgroundColor: tinted(c.colorValue, 0.15),
+                    child: Icon(c.icon, color: c.color),
+                  ),
+                  title: Text(c.name),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 6),
+                      if (limit == null)
+                        const Text(
+                          'Лимит не задан — нажмите, чтобы установить',
+                          style: TextStyle(color: Colors.black54),
+                        )
+                      else
+                        LinearProgressIndicator(
+                          value:
+                              (spent / (limit * 100)).clamp(0.0, 1.0),
+                          color: over ? const Color(0xFFC62828) : c.color,
+                          backgroundColor: Colors.black12,
+                        ),
+                      const SizedBox(height: 4),
+                      Text(
+                        limit == null
+                            ? 'Потрачено ${money(spent)}'
+                            : over
+                                ? 'Потрачено ${money(spent)} — превышение на ${money(spent - limit * 100)}'
+                                : 'Потрачено ${money(spent)} из ${money(limit * 100)}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: over ? const Color(0xFFC62828) : Colors.black54,
+                        ),
+                      ),
+                    ],
+                  ),
+                  trailing: const Icon(Icons.edit_outlined),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================ Отчёты ============================
+
+/// Карточка сводки. Тапабельная: переключает разбивку по категориям
+/// между доходами и расходами.
+class _SummaryCard extends StatelessWidget {
+  final String label;
+  final int amount;
+  final int colorValue;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _SummaryCard({
+    required this.label,
+    required this.amount,
+    required this.colorValue,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: tinted(colorValue, selected ? 0.18 : 0.06),
+            border: Border.all(
+              color: selected ? catColor(colorValue) : Colors.transparent,
+              width: 2,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label,
+                  style: const TextStyle(color: Colors.black54, fontSize: 12)),
+              Text(
+                money(amount),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 18,
+                  color: catColor(colorValue),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
 
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key});
@@ -557,243 +888,113 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
+  bool _showIncome = false;
 
-  void _shift(int d) {
-    setState(() => _month = DateTime(_month.year, _month.month + d));
-  }
-
-  bool get _canGoForward {
-    final now = DateTime.now();
-    return _month.isBefore(DateTime(now.year, now.month));
-  }
+  void _shift(int months) =>
+      setState(() => _month = DateTime(_month.year, _month.month + months, 1));
 
   @override
   Widget build(BuildContext context) {
     final model = context.watch<FinanceModel>();
-    final income = model.monthIncome(_month);
-    final expense = model.monthExpense(_month);
-    final byCat = model.spentByCategory(false, _month).entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    final maxSpent = byCat.isEmpty ? 1 : byCat.first.value;
+    final month = model.monthTxs(_month);
+    final income =
+        month.where((t) => t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
+    final expense =
+        month.where((t) => !t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
+    final totalSel =
+        _showIncome ? (income == 0 ? 1 : income) : (expense == 0 ? 1 : expense);
+    final totals = model
+        .categoryTotals(month.where((t) => t.isIncome == _showIncome).toList());
+    final entries = [
+      for (final c in model.categories)
+        if (totals[c.id] != null) MapEntry(c, totals[c.id]!)
+    ]..sort((a, b) => b.value.compareTo(a.value));
+    final maxTotal = entries.isEmpty ? 1 : entries.first.value;
 
-    return SafeArea(
-      child: ListView(
+    return Scaffold(
+      appBar: AppBar(title: const Text('Отчёты')),
+      body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               IconButton(onPressed: () => _shift(-1), icon: const Icon(Icons.chevron_left)),
-              Text(DateFormat('MMMM yyyy', 'ru').format(_month),
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-              IconButton(
-                onPressed: _canGoForward ? () => _shift(1) : null,
-                icon: const Icon(Icons.chevron_right),
+              Text(DateFormat('MMMM y', 'ru').format(_month),
+                  style: Theme.of(context).textTheme.titleMedium),
+              IconButton(onPressed: () => _shift(1), icon: const Icon(Icons.chevron_right)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _SummaryCard(
+                  label: 'Доходы',
+                  amount: income,
+                  colorValue: 0xFF2E7D32,
+                  selected: _showIncome,
+                  onTap: () => setState(() => _showIncome = true),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _SummaryCard(
+                  label: 'Расходы',
+                  amount: expense,
+                  colorValue: 0xFFC62828,
+                  selected: !_showIncome,
+                  onTap: () => setState(() => _showIncome = false),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(child: _StatCard(title: 'Доходы', amount: money(income), color: Colors.green)),
-              const SizedBox(width: 12),
-              Expanded(child: _StatCard(title: 'Расходы', amount: money(expense), color: Colors.red)),
-            ],
-          ),
           const SizedBox(height: 24),
-          const Text('Расходы по категориям', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          if (byCat.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
+          Text(
+            _showIncome ? 'Доходы по категориям' : 'Расходы по категориям',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 12),
+          if (entries.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24),
               child: Center(
-                  child: Text('Нет расходов за этот месяц',
-                      style: TextStyle(color: Colors.grey))),
+                child: Text(_showIncome
+                    ? 'В этом месяце доходов нет'
+                    : 'В этом месяце расходов нет'),
+              ),
             )
           else
-            ...byCat.map((e) {
-              final c = e.key;
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Row(
+            for (final e in entries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    CircleAvatar(
-                      radius: 16,
-                      backgroundColor: tinted(c.colorValue, 0.2),
-                      child: Icon(c.icon, size: 16, color: c.color),
+                    Row(
+                      children: [
+                        Icon(e.key.icon, size: 16, color: e.key.color),
+                        const SizedBox(width: 6),
+                        Expanded(child: Text(e.key.name)),
+                        Text(
+                          '${money(e.value)} · ${(e.value / totalSel * 100).round()}%',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(c.name),
-                              Text(money(e.value),
-                                  style: const TextStyle(fontWeight: FontWeight.w600)),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              value: e.value / maxSpent,
-                              minHeight: 8,
-                              backgroundColor: Colors.grey.shade200,
-                              color: c.color,
-                            ),
-                          ),
-                        ],
+                    const SizedBox(height: 4),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: e.value / maxTotal,
+                        minHeight: 6,
+                        color: e.key.color,
+                        backgroundColor: Colors.black12,
                       ),
                     ),
                   ],
                 ),
-              );
-            }),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatCard extends StatelessWidget {
-  final String title;
-  final String amount;
-  final Color color;
-
-  const _StatCard({required this.title, required this.amount, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: color.withAlpha(26),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: TextStyle(color: color, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
-          Text(amount, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-        ],
-      ),
-    );
-  }
-}
-
-// ============================ Экран бюджетов ====================
-
-class BudgetsScreen extends StatelessWidget {
-  const BudgetsScreen({super.key});
-
-  Future<void> _editLimit(BuildContext context, FinanceModel model, Category cat) async {
-    final ctrl = TextEditingController(
-      text: model.budgets.containsKey(cat.id) ? model.budgets[cat.id].toString() : '',
-    );
-    final hasBudget = model.budgets.containsKey(cat.id);
-    await showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Лимит: ${cat.name}'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: const InputDecoration(
-              suffixText: 'Руб. в месяц', border: OutlineInputBorder()),
-        ),
-        actions: [
-          if (hasBudget)
-            TextButton(
-              onPressed: () {
-                model.removeBudget(cat.id);
-                Navigator.pop(ctx);
-              },
-              child: const Text('Удалить', style: TextStyle(color: Colors.red)),
-            ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(
-            onPressed: () {
-              final v = int.tryParse(ctrl.text) ?? 0;
-              if (v > 0) model.setBudget(cat.id, v);
-              Navigator.pop(ctx);
-            },
-            child: const Text('Сохранить'),
-          ),
-        ],
-      ),
-    );
-    ctrl.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final model = context.watch<FinanceModel>();
-    final expenseCats = model.cats(false);
-    final spent = model.spentByCategory(false);
-
-    return SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Text('Месячные лимиты',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          Text('Нажмите на категорию, чтобы задать лимит',
-              style: TextStyle(color: Colors.grey.shade600)),
-          const SizedBox(height: 12),
-          ...expenseCats.map((c) {
-            final limit = model.budgets[c.id];
-            final used = spent[c.id] ?? 0;
-            return Card(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () => _editLimit(context, model, c),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 16,
-                            backgroundColor: tinted(c.colorValue, 0.2),
-                            child: Icon(c.icon, size: 16, color: c.color),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                              child: Text(c.name,
-                                  style: const TextStyle(fontWeight: FontWeight.w600))),
-                          Text(
-                            limit == null
-                                ? 'Задать лимит'
-                                : '${money(used)} / ${money(limit * 100)}',
-                            style:
-                                TextStyle(color: limit == null ? Colors.grey : Colors.black87),
-                          ),
-                        ],
-                      ),
-                      if (limit != null) ...[
-                        const SizedBox(height: 8),
-                        LinearProgressIndicator(
-                          value: (used / (limit * 100)).clamp(0.0, 1.0),
-                          minHeight: 8,
-                          borderRadius: BorderRadius.circular(4),
-                          backgroundColor: Colors.grey.shade200,
-                          color: used > limit * 100 ? Colors.red : c.color,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
               ),
-            );
-          }),
         ],
       ),
     );
