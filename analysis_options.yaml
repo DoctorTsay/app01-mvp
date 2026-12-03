@@ -1,0 +1,7 @@
+# Настройки анализатора. Внешний пакет flutter_lints не подключаем,
+# чтобы не тянуть лишние зависимости для MVP.
+linter:
+  rules:
+    prefer_const_constructors: true
+    prefer_final_locals: false
+    unnecessary_this: true
