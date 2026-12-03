@@ -137,6 +137,10 @@ class FinanceModel extends ChangeNotifier {
 
   bool get ready => _db != null;
 
+  /// Индекс категорий по id: поиск за O(1) вместо перебора списка
+  /// (пересобирается при каждой перезагрузке данных).
+  Map<int, Category> _categoryById = {};
+
   Future<void> init() async {
     try {
       final dbPath = p.join(await getDatabasesPath(), 'finance_mvp.db');
@@ -194,15 +198,11 @@ class FinanceModel extends ChangeNotifier {
     for (final row in await db.query('budgets')) {
       budgets[row['categoryId'] as int] = row['limitRub'] as int;
     }
+    _categoryById = {for (final c in categories) c.id: c};
     notifyListeners();
   }
 
-  Category? categoryById(int id) {
-    for (final c in categories) {
-      if (c.id == id) return c;
-    }
-    return null;
-  }
+  Category? categoryById(int id) => _categoryById[id];
 
   Future<void> addTx({
     required int categoryId,
@@ -382,10 +382,15 @@ class HomeScreen extends StatelessWidget {
     final model = context.watch<FinanceModel>();
     final now = DateTime.now();
     final month = model.monthTxs(DateTime(now.year, now.month));
-    final income =
-        month.where((t) => t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
-    final expense =
-        month.where((t) => !t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
+    int income = 0;
+    int expense = 0;
+    for (final t in month) {
+      if (t.isIncome) {
+        income += t.amountMinor;
+      } else {
+        expense += t.amountMinor;
+      }
+    }
     final recent = model.txs.take(5).toList();
 
     return Scaffold(
@@ -593,9 +598,9 @@ class HistoryScreen extends StatelessWidget {
     final model = context.watch<FinanceModel>();
     final txs = model.txs;
     if (txs.isEmpty) {
-      return const Scaffold(
-        appBar: AppBar(title: Text('История')),
-        body: Center(child: Text('Операций пока нет')),
+      return Scaffold(
+        appBar: AppBar(title: const Text('История')),
+        body: const Center(child: Text('Операций пока нет')),
       );
     }
 
@@ -887,10 +892,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget build(BuildContext context) {
     final model = context.watch<FinanceModel>();
     final month = model.monthTxs(_month);
-    final income =
-        month.where((t) => t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
-    final expense =
-        month.where((t) => !t.isIncome).fold<int>(0, (s, t) => s + t.amountMinor);
+    int income = 0;
+    int expense = 0;
+    for (final t in month) {
+      if (t.isIncome) {
+        income += t.amountMinor;
+      } else {
+        expense += t.amountMinor;
+      }
+    }
     final totalSel =
         _showIncome ? (income == 0 ? 1 : income) : (expense == 0 ? 1 : expense);
     final totals = model
