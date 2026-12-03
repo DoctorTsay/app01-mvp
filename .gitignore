@@ -1,0 +1,15 @@
+# Dart / Flutter
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Сгенерированные платформы (создаются в CI, локально не нужны)
+android/
+ios/
+
+# IDE
+.idea/
+*.iml
+.vscode/
