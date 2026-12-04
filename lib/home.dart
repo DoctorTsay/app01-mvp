@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'data.dart';
 import 'models.dart';
+import 'backup.dart';
 
 /// «Главная»: балансы, предстоящие платежи, итоги месяца, последние операции.
 class HomeScreen extends StatelessWidget {
@@ -43,6 +44,7 @@ class HomeScreen extends StatelessWidget {
               padding: const EdgeInsets.all(12),
               children: [
                 _BalanceCard(total: m.totalBalance, available: m.availableBalance),
+                BackupReminderCard(model: m),
                 if (due.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   for (final t in due)
@@ -115,7 +117,7 @@ class _DueCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-     return Card(
+    return Card(
       color: tinted(0xFFFFA726, 0.12),
       child: ListTile(
         leading: const Icon(Icons.event_repeat, size: 32),

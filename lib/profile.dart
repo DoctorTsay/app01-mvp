@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'data.dart';
 import 'models.dart';
+import 'backup.dart';
 
 /// «Профиль» (крайняя правая плитка): тема, лимиты по категориям,
 /// повторяющиеся платежи.
@@ -22,6 +23,8 @@ class ProfileScreen extends StatelessWidget {
                 _ThemeSection(model: m),
                 const SizedBox(height: 12),
                 _BudgetsSection(model: m),
+                const SizedBox(height: 12),
+                BackupSection(model: m),
                 const SizedBox(height: 12),
                 _TemplatesSection(model: m),
               ],

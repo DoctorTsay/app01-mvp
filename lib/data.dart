@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -6,6 +8,9 @@ import 'models.dart';
 class FinanceModel extends ChangeNotifier {
   Database? _db;
   String? error;
+
+  /// Путь к файлу базы — нужен для резервного копирования.
+  String dbFilePath = '';
   String themeName = 'system'; // system | light | dark
 
   List<Category> categories = [];
@@ -24,6 +29,7 @@ class FinanceModel extends ChangeNotifier {
   Future<void> init() async {
     try {
       final dbPath = p.join(await getDatabasesPath(), 'finance_mvp.db');
+      dbFilePath = dbPath;
       _db = await openDatabase(
         dbPath,
         version: 3,
@@ -397,5 +403,23 @@ class FinanceModel extends ChangeNotifier {
       res[t.accountId] = (res[t.accountId] ?? 0) + t.amountMinor;
     }
     return res;
+  }
+
+  /// Полная копия базы в [path]: контрольная точка WAL,
+  /// затем копирование файла базы.
+  Future<void> backupTo(String path) async {
+    final db = _db;
+    if (db == null) throw StateError('База не открыта');
+    if (dbFilePath.isEmpty) throw StateError('Путь базы не известен');
+    await db.rawQuery('PRAGMA wal_checkpoint(FULL)');
+    final f = File(dbFilePath);
+    if (!await f.exists()) throw StateError('Файл базы не найден');
+    await f.copy(path);
+  }
+
+  /// Закрыть базу (перед восстановлением из копии).
+  Future<void> closeDb() async {
+    await _db?.close();
+    _db = null;
   }
 }
