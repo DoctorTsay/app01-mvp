@@ -335,7 +335,7 @@ class FinanceModel extends ChangeNotifier {
     final db = _db;
     if (db == null) return;
     await db.insert('budgets', {'categoryId': categoryId, 'limitRub': limitRub},
-        conflict: ConflictAlgorithm.replace);
+        conflictAlgorithm: ConflictAlgorithm.replace);
     await reload();
   }
 
@@ -345,7 +345,7 @@ class FinanceModel extends ChangeNotifier {
     themeName = name;
     notifyListeners();
     await db.insert('settings', {'key': 'theme', 'value': name},
-        conflict: ConflictAlgorithm.replace);
+        conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   // ---------- Отчёты ----------
