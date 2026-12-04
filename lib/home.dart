@@ -115,8 +115,7 @@ class _DueCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card(
+     return Card(
       color: tinted(0xFFFFA726, 0.12),
       child: ListTile(
         leading: const Icon(Icons.event_repeat, size: 32),
