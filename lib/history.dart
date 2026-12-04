@@ -23,6 +23,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
   int? _accountId;
   DateTime? _month; // выбранный месяц или null — все
 
+  /// Публичный метод обновления: setState защищён — доступен только
+  /// внутри State, поэтому дочерний виджет дергает update.
+  void update(VoidCallback fn) => setState(fn);
+
   List<Tx> _filtered(FinanceModel m) {
     final q = _query.trim().toLowerCase();
     return m.txs.where((t) {
@@ -82,7 +86,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     onChanged: (v) => setState(() => _query = v),
                   ),
                 ),
-                _FilterBar(state: this, model: m),
+                KeyedSubtree(
+                  key: ValueKey('f|${_type}|${_categoryId}|${_accountId}|${_month}'),
+                  child: _FilterBar(state: this, model: m),
+                ),
                 Expanded(
                   child: items.isEmpty
                       ? const Center(child: Text('Ничего не найдено'))
@@ -176,7 +183,7 @@ class _FilterBar extends StatelessWidget {
         children: [
           Expanded(
             child: DropdownButtonFormField<String>(
-              value: s._type,
+              initialValue: s._type,
               isDense: true,
               decoration: const InputDecoration(labelText: 'Тип', border: OutlineInputBorder()),
               items: const [
@@ -185,13 +192,13 @@ class _FilterBar extends StatelessWidget {
                 DropdownMenuItem(value: 'income', child: Text('Доходы')),
                 DropdownMenuItem(value: 'transfer', child: Text('Переводы')),
               ],
-              onChanged: (v) => s.setState(() => s._type = v ?? 'all'),
+              onChanged: (v) => s.update(() => s._type = v ?? 'all'),
             ),
           ),
           const SizedBox(width: 8),
           Expanded(
             child: DropdownButtonFormField<int?>(
-              value: s._categoryId,
+              initialValue: s._categoryId,
               isDense: true,
               decoration: const InputDecoration(labelText: 'Категория', border: OutlineInputBorder()),
               items: [
@@ -199,13 +206,13 @@ class _FilterBar extends StatelessWidget {
                 for (final c in model.categories)
                   DropdownMenuItem(value: c.id, child: Text(c.name)),
               ],
-              onChanged: (v) => s.setState(() => s._categoryId = v),
+              onChanged: (v) => s.update(() => s._categoryId = v),
             ),
           ),
           const SizedBox(width: 8),
           Expanded(
             child: DropdownButtonFormField<int?>(
-              value: s._accountId,
+              initialValue: s._accountId,
               isDense: true,
               decoration: const InputDecoration(labelText: 'Счёт', border: OutlineInputBorder()),
               items: [
@@ -213,7 +220,7 @@ class _FilterBar extends StatelessWidget {
                 for (final a in model.accounts)
                   DropdownMenuItem(value: a.id, child: Text(a.name)),
               ],
-              onChanged: (v) => s.setState(() => s._accountId = v),
+              onChanged: (v) => s.update(() => s._accountId = v),
             ),
           ),
           IconButton(
@@ -230,7 +237,7 @@ class _FilterBar extends StatelessWidget {
                 lastDate: DateTime(now.year + 5),
               );
               if (picked != null) {
-                s.setState(() => s._month = DateTime(picked.year, picked.month));
+                s.update(() => s._month = DateTime(picked.year, picked.month));
               }
             },
           ),
@@ -238,7 +245,7 @@ class _FilterBar extends StatelessWidget {
             IconButton(
               tooltip: 'Сбросить фильтры',
               icon: const Icon(Icons.filter_alt_off),
-              onPressed: () => s.setState(() {
+              onPressed: () => s.update(() {
                 s._type = 'all';
                 s._categoryId = null;
                 s._accountId = null;
