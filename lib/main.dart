@@ -113,7 +113,7 @@ class _RootNavState extends State<RootNav> {
           const NavigationDestination(icon: Icon(Icons.history), label: 'История'),
           NavigationDestination(
               icon: Icon(Icons.account_balance_wallet_outlined),
-              selectedIcon: Icons.account_balance_wallet,
+              selectedIcon: const Icon(Icons.account_balance_wallet),
               label: m.accounts.isEmpty ? 'Счета' : 'Счета (${m.accounts.length})'),
           const NavigationDestination(
               icon: Icon(Icons.insights_outlined),
