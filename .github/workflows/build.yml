@@ -25,6 +25,9 @@ jobs:
       - name: Каркас Android
         run: flutter create . --platforms=android
 
+      - name: Убрать генерируемый мусор (test, analysis_options)
+        run: rm -rf test analysis_options.yaml
+
       - name: Зависимости
         run: flutter pub get
 
