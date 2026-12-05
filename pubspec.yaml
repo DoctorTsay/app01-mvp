@@ -1,7 +1,7 @@
 name: finance_mvp
 description: MVP приложения для ведения личных финансов.
 publish_to: 'none'
-version: 0.4.0
+version: 0.4.1
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
